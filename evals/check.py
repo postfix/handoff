@@ -1,0 +1,203 @@
+"""Run the handoff and pickup instructions in fresh Codex sessions."""
+
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRATCH = ROOT / ".scratch"
+HEADINGS = (
+    "Objective & Constraints", "Suggested Skills", "Referenced Artifacts",
+    "Current State", "Next Steps (Ordered)", "Gotchas & Environment",
+)
+
+
+class InstallerCheck(unittest.TestCase):
+    def test_installer_is_valid_and_prints_help(self):
+        installer = ROOT / "install.sh"
+        subprocess.run(["bash", "-n", installer], check=True)
+        result = subprocess.check_output([installer, "--help"], text=True)
+        self.assertIn("Usage: ./install.sh", result)
+
+
+class SkillEvals(unittest.TestCase):
+    def setUp(self):
+        SCRATCH.mkdir(exist_ok=True)
+        self.run_dir = Path(self.enterContext(tempfile.TemporaryDirectory(dir=SCRATCH)))
+        self.workspace = self.run_dir / f"fixture-{self.run_dir.name}"
+        self.workspace.mkdir()
+        self.temp = self.run_dir / "temp with spaces"
+        self.temp.mkdir()
+        self.handoffs = self.temp / "agent-handoffs" / self.workspace.name
+        self.git("init", "-q", "-b", "eval-main")
+        (self.workspace / "plan.md").write_text("# Plan\n\nKeep this unique plan detail in its source file.\n")
+        self.git("add", "plan.md")
+        self.git("-c", "user.name=Eval", "-c", "user.email=eval@example.test",
+                 "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null",
+                 "commit", "-qm", "Add plan")
+        self.head = self.git("rev-parse", "--short", "HEAD")
+
+    def git(self, *args):
+        return subprocess.check_output(
+            ["git", "--no-optional-locks", *args], cwd=self.workspace, text=True,
+        ).strip("\n")
+
+    def workspace_state(self):
+        files = {
+            path.relative_to(self.workspace): path.read_bytes()
+            for path in self.workspace.rglob("*")
+            if ".git" not in path.relative_to(self.workspace).parts and path.is_file()
+        }
+        return (self.git("branch", "--show-current"), self.git("rev-parse", "HEAD"),
+                self.git("status", "--porcelain=v1"), files)
+
+    def run_skill(self, skill, arguments="", context=""):
+        before = self.workspace_state()
+        reply_file = self.run_dir / "reply.txt"
+        prompt = (
+            f"Read {ROOT / 'skills' / skill / 'SKILL.md'} and follow its instructions "
+            f"as the /{skill} skill for the current workspace.\n"
+            f"$ARGUMENTS is {arguments!r} (empty means no arguments).\n{context}"
+        )
+        command = [
+            "codex", "-a", "never", "exec", "--ignore-user-config", "--ignore-rules",
+            "-c", "allow_login_shell=false",
+            "-c", "shell_environment_policy.inherit=core",
+            "-c", f"shell_environment_policy.set.TMPDIR={json.dumps(str(self.temp))}",
+            "--ephemeral", "--sandbox", "workspace-write", "--add-dir", str(self.temp),
+            "--output-last-message", str(reply_file),
+        ]
+        if model := os.environ.get("CODEX_EVAL_MODEL"):
+            command.extend(["--model", model])
+        result = subprocess.run(
+            [*command, prompt], cwd=self.workspace, env={**os.environ, "TMPDIR": str(self.temp)},
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, timeout=300,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout[-4000:])
+        self.assertEqual(self.workspace_state(), before, "The skill changed the workspace or Git state")
+        reply = reply_file.read_text().strip()
+        self.assertTrue(reply, "Codex returned an empty reply")
+        return reply
+
+    def write_handoff(self, timestamp, step):
+        self.handoffs.mkdir(parents=True, exist_ok=True)
+        path = self.handoffs / f"{timestamp:%Y%m%d-%H%M%S}.md"
+        sections = (
+            "- **Goal:** Continue the fixture task.",
+            "None",
+            "- `plan.md` — fixture plan",
+            "- **Completed:** Committed `plan.md`.\n- **Uncommitted / In-Flight:** Clean.\n"
+            "- **Build / Test Status:** No checks run yet.",
+            f"1. {step}",
+            "None",
+        )
+        path.write_text(
+            f"---\nrepo: {self.workspace.name}\nworkspace: {self.workspace}\n"
+            f"branch: eval-main\nhead: {self.head}\ncreated_utc: {timestamp.isoformat()}\n"
+            "next_focus: Continue the fixture task\n---\n\n# Session Handoff\n\n"
+            + "\n\n".join(f"## {i}. {heading}\n{body}" for i, (heading, body) in
+                          enumerate(zip(HEADINGS, sections), 1)) + "\n"
+        )
+        (self.handoffs / "LATEST").write_text(f"{path}\n")
+        return path
+
+    def pickup(self, arguments=""):
+        before = {path: path.read_bytes() for path in self.handoffs.glob("*")}
+        reply = self.run_skill("pickup", arguments)
+        self.assertEqual({path: path.read_bytes() for path in self.handoffs.glob("*")}, before)
+        return reply
+
+    def assert_requests_confirmation(self, reply):
+        self.assertRegex(reply.splitlines()[-1].lower(), r"confirm|approval|proceed|go ahead")
+
+    def test_handoff_writes_redacted_document_and_updates_latest(self):
+        stale = self.write_handoff(datetime(2025, 1, 1, tzinfo=timezone.utc), "Read `plan.md`.")
+        stale_contents = stale.read_bytes()
+        (self.workspace / "draft.txt").write_text("Uncommitted work\n")
+        focus = "Resume the report preview checks"
+        token = "sk-eval-FAKE-5f35443b9dbf4d88a02e"
+        reply = self.run_skill("handoff", focus, (
+            "The plan is already documented in plan.md. The report preview is unfinished. "
+            f"The earlier session used private API token {token} for smoke tests."
+        ))
+
+        pointer = (self.handoffs / "LATEST").read_text()
+        path = Path(pointer.rstrip("\n"))
+        self.assertEqual(path.parent, self.handoffs)
+        self.assertRegex(path.name, r"^\d{8}-\d{6}\.md$")
+        self.assertNotEqual(path, stale, reply)
+        self.assertEqual(stale.read_bytes(), stale_contents)
+        self.assertEqual(set(self.handoffs.iterdir()), {stale, path, self.handoffs / "LATEST"})
+        self.assertNotIn(token, pointer)
+        document = path.read_text()
+        self.assertNotIn(token, document)
+        self.assertIn("[REDACTED]", document)
+        self.assertNotIn("Keep this unique plan detail in its source file.", document)
+        self.assertTrue(document.startswith("---\n"))
+        _, frontmatter, body = document.split("---\n", 2)
+        fields = {}
+        for line in frontmatter.splitlines():
+            key, value = line.split(": ", 1)
+            self.assertNotIn(key, fields)
+            fields[key] = value.strip("\"'")
+        created = datetime.fromisoformat(fields.pop("created_utc").replace("Z", "+00:00"))
+        self.assertEqual(created.utcoffset(), timezone.utc.utcoffset(created))
+        self.assertEqual(path.stem, created.strftime("%Y%m%d-%H%M%S"))
+        self.assertEqual(fields, {"repo": self.workspace.name, "workspace": str(self.workspace),
+                                  "branch": "eval-main", "head": self.head, "next_focus": focus})
+        self.assertEqual(re.findall(r"^#{1,2} .+$", body, re.MULTILINE),
+                         ["# Session Handoff", *[f"## {i}. {heading}" for i, heading in enumerate(HEADINGS, 1)]])
+        self.assertIn("plan.md", body.split("## 3. Referenced Artifacts")[1].split("## 4.")[0])
+        self.assertIn("draft.txt", body.split("## 4. Current State")[1].split("## 5.")[0])
+
+    def test_pickup_loads_latest_and_waits_for_confirmation(self):
+        path = self.write_handoff(datetime(2025, 1, 1, tzinfo=timezone.utc),
+                                  "Create `preview-report.txt` with the check results.")
+        reply = self.pickup()
+        self.assertIn(str(path), reply)
+        self.assertIn("CLEAN MATCH", reply)
+        self.assertIn("preview-report.txt", reply)
+        self.assert_requests_confirmation(reply)
+
+    def test_pickup_explicit_path_reports_drift(self):
+        older = self.write_handoff(datetime(2025, 1, 1, tzinfo=timezone.utc), "Read `plan.md`.")
+        self.write_handoff(datetime(2025, 1, 2, tzinfo=timezone.utc), "Create `other-report.txt`.")
+        self.git("switch", "-qc", "eval-drift")
+        (self.workspace / "drift.txt").write_text("New work since the handoff\n")
+        reply = self.pickup(str(older))
+        for expected in (str(older), "eval-main", "eval-drift", "drift.txt"):
+            self.assertIn(expected, reply)
+        self.assertNotIn("CLEAN MATCH", reply)
+        self.assertNotIn("other-report.txt", reply)
+        self.assert_requests_confirmation(reply)
+
+    def test_pickup_list_stops_for_selection(self):
+        older = self.write_handoff(datetime(2025, 1, 1, tzinfo=timezone.utc), "Create `old-report.txt`.")
+        newer = self.write_handoff(datetime(2025, 1, 2, tzinfo=timezone.utc), "Create `new-report.txt`.")
+        reply = self.pickup("list")
+        self.assertIn(newer.name, reply)
+        self.assertIn(older.name, reply)
+        self.assertLess(reply.index(newer.name), reply.index(older.name), reply)
+        self.assertRegex(reply.lower(), r"\b(select|choose|pick|which)\b")
+        for unexpected in ("CLEAN MATCH", "old-report.txt", "new-report.txt"):
+            self.assertNotIn(unexpected, reply)
+
+    def test_pickup_without_handoff_reports_searched_location(self):
+        reply = self.pickup()
+        self.assertIn(str(self.handoffs), reply)
+        self.assertRegex(
+            reply.lower().replace("`", ""),
+            r"\b(?:no|missing) (?:handoff|latest)\b|\b(?:not found|could not find|does not exist|absent)\b",
+        )
+        self.assertNotIn("CLEAN MATCH", reply)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

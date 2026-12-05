@@ -1,6 +1,6 @@
 # agent-handoff
 
-Deterministic `/handoff` and `/pickup` skills for saving and restoring coding-agent sessions across harnesses (**Claude Code**, **Antigravity / AGy**, **Codex**, etc.) without leaving temporary files in your repository.
+Deterministic `/handoff` and `/pickup` skills for saving and restoring coding-agent sessions across **Claude Code**, **Antigravity / AGy**, **Codex**, and **Oh My Pi** without leaving temporary files in your repository.
 
 ## Why
 
@@ -15,6 +15,8 @@ Switching agents mid-task—whether due to quota limits, context degradation, or
 
 ```text
 .
+├── evals/
+│   └── check.py
 ├── skills/
 │   ├── handoff/
 │   │   └── SKILL.md
@@ -31,19 +33,19 @@ Clone the repository and run the installer:
 ```bash
 git clone https://github.com/<your-username>/agent-handoff.git
 cd agent-handoff
-chmod +x install.sh
 ./install.sh
 ```
 
-By default, `install.sh` symlinks both skills into every detected agent skill directory (`~/.claude/skills`, `~/.agents/skills`, `~/.codex/skills`), or creates `~/.claude/skills` and `~/.agents/skills` if none exist yet.
+By default, `install.sh` symlinks both skills into every detected harness's skill directory (`~/.claude/skills`, `~/.agents/skills`, `~/.codex/skills`, and `~/.omp/agent/skills`). If it detects no harnesses, it creates `~/.claude/skills` and `~/.agents/skills`.
 
 ### Installer Options
 
 ```bash
-./install.sh --all         # Install to Claude Code, Antigravity (AGy), and Codex
+./install.sh --all         # Install to all four harnesses
 ./install.sh --claude      # Install only to ~/.claude/skills
 ./install.sh --agy         # Install only to ~/.agents/skills
 ./install.sh --codex       # Install only to ~/.codex/skills
+./install.sh --omp         # Install only to ~/.omp/agent/skills
 ./install.sh --copy        # Copy files instead of symlinking
 ./install.sh --uninstall   # Remove installed handoff and pickup skills
 ```
@@ -89,6 +91,18 @@ The new agent will:
 - **No duplication:** Specs, plans, ADRs, and diffs are referenced by path, commit SHA, or URL rather than copied inline.
 - **Secret redaction:** API keys, tokens, passwords, and PII are stripped and replaced with `[REDACTED]`.
 - **Read-only pickup:** `/pickup` never mutates files until you confirm the next step.
+
+## Release gate
+
+Run the eval suite from the candidate checkout before tagging or publishing a release.
+
+```bash
+python3 evals/check.py
+```
+
+All five skill evals and the installer check must pass. A failing check or an unavailable model blocks the release. The suite requires Bash, Python 3.11+, Git, and an authenticated Codex CLI with `codex exec --ephemeral` and `--ignore-user-config` support. Set `CODEX_EVAL_MODEL` to use a specific model.
+
+The suite loads the checked-out skill instructions in fresh Codex sessions. It checks handoff format, redaction, `LATEST`, and workspace preservation, plus pickup with a clean workspace, drift, explicit selection, listing, and missing handoffs. The evals send synthetic fixtures to the model and clean up their run directories under `.scratch/`.
 
 ## License
 
