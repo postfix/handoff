@@ -1,14 +1,14 @@
 # agent-handoff
 
-Deterministic `/handoff` and `/pickup` skills for saving and restoring coding-agent sessions across **Claude Code**, **Antigravity / AGy**, **Codex**, and **Oh My Pi** without leaving temporary files in your repository.
+Deterministic `/handoff` and `/pickup` skills for saving and restoring coding-agent sessions across **Claude Code**, **Antigravity / AGy**, **Codex**, and **Oh My Pi** without committing handoff files to your repository.
 
 ## Why
 
 Switching agents mid-task—whether due to quota limits, context degradation, or model preference—usually means manually summarizing state or dumping temporary markdown files into your git tree.
 
-`agent-handoff` solves this with two complementary skills sharing a fixed schema and an OS temp-directory layout:
+`agent-handoff` solves this with two complementary skills sharing a fixed schema and an in-repo `.handoff/` layout:
 
-- **`/handoff`** — Inspects git ground truth, redacts secrets, references existing artifacts instead of duplicating them, and writes a structured handoff document to `$TMPDIR/agent-handoffs/<repo-slug>/` with a `LATEST` pointer.
+- **`/handoff`** — Inspects git ground truth, redacts secrets, references existing artifacts (including absolute paths of temp/scratch files the session created) instead of duplicating them, and writes a structured handoff document to `<repo-root>/.handoff/` with a `LATEST` pointer.
 - **`/pickup`** — Locates the latest (or specified) handoff for the current repo, verifies workspace/git drift against the saved state, loads suggested skills, and presents a readiness brief before touching any code.
 
 ## Repository Layout
@@ -63,8 +63,9 @@ Inside your current coding agent:
 ```
 
 The agent writes:
-- `<tmp>/agent-handoffs/<repo-slug>/<YYYYMMDD-HHMMSS>.md`
-- `<tmp>/agent-handoffs/<repo-slug>/LATEST`
+- `<repo-root>/.handoff/<YYYYMMDD-HHMMSS>.md`
+- `<repo-root>/.handoff/LATEST`
+- `<repo-root>/.handoff/.gitignore` (only if missing; contains `*`, so git ignores the folder)
 
 ### 2. Resume in a fresh agent
 
@@ -78,7 +79,7 @@ Or target a specific handoff / list available ones:
 
 ```text
 /pickup list
-/pickup /tmp/agent-handoffs/my-repo/20261205-113000.md
+/pickup .handoff/20261205-113000.md
 ```
 
 The new agent will:
@@ -89,7 +90,7 @@ The new agent will:
 
 ## Design Rules
 
-- **Zero repo pollution:** Handoffs live strictly in `$TMPDIR` (`/tmp` fallback, `%TEMP%` on Windows), never inside the workspace.
+- **No repo pollution:** Handoffs live in `<repo-root>/.handoff/` (the git toplevel, or the working directory outside git). A `.gitignore` containing `*` keeps git from tracking them, and your own `.gitignore` stays untouched. `/handoff` writes nowhere else.
 - **No duplication:** Specs, plans, ADRs, and diffs are referenced by path, commit SHA, or URL rather than copied inline.
 - **Secret redaction:** API keys, tokens, passwords, and PII are stripped and replaced with `[REDACTED]`.
 - **Read-only pickup:** `/pickup` never mutates files until you confirm the next step.
@@ -104,7 +105,7 @@ python3 evals/check.py
 
 All five skill evals and both installer checks must pass. A failing check or an unavailable model blocks the release. The suite requires Bash, Python 3.11+, Git, Linux with Bubblewrap (`bwrap`), and an authenticated Codex CLI with `codex exec --ephemeral` and `--ignore-user-config` support. The installer regression check uses Bubblewrap to isolate the home directory and verifies discovery through Codex's `skills/list` API. Set `CODEX_EVAL_MODEL` to use a specific model.
 
-The suite loads the checked-out skill instructions in fresh Codex sessions. It checks handoff format, redaction, `LATEST`, and workspace preservation, plus pickup with a clean workspace, drift, explicit selection, listing, and missing handoffs. The evals send synthetic fixtures to the model and clean up their run directories under `.scratch/`.
+The suite loads the checked-out skill instructions in fresh Codex sessions. It checks handoff format, redaction, `LATEST`, the self-created `.handoff/.gitignore`, and workspace preservation, plus pickup with a clean workspace, drift, explicit selection, listing, and missing handoffs. The evals send synthetic fixtures to the model and clean up their run directories under `.scratch/`.
 
 ## License
 

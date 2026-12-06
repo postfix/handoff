@@ -82,9 +82,7 @@ class SkillEvals(unittest.TestCase):
         self.run_dir = Path(self.enterContext(tempfile.TemporaryDirectory(dir=SCRATCH)))
         self.workspace = self.run_dir / f"fixture-{self.run_dir.name}"
         self.workspace.mkdir()
-        self.temp = self.run_dir / "temp with spaces"
-        self.temp.mkdir()
-        self.handoffs = self.temp / "agent-handoffs" / self.workspace.name
+        self.handoffs = self.workspace / ".handoff"
         self.git("init", "-q", "-b", "eval-main")
         (self.workspace / "plan.md").write_text("# Plan\n\nKeep this unique plan detail in its source file.\n")
         self.git("add", "plan.md")
@@ -102,10 +100,12 @@ class SkillEvals(unittest.TestCase):
         files = {
             path.relative_to(self.workspace): path.read_bytes()
             for path in self.workspace.rglob("*")
-            if ".git" not in path.relative_to(self.workspace).parts and path.is_file()
+            if not {".git", ".handoff"} & set(path.relative_to(self.workspace).parts) and path.is_file()
         }
-        return (self.git("branch", "--show-current"), self.git("rev-parse", "HEAD"),
-                self.git("status", "--porcelain=v1"), files)
+        # The handoff folder is the skill's one allowed write; compare everything else.
+        status = [line for line in self.git("status", "--porcelain=v1").splitlines()
+                  if not line[3:].startswith(".handoff")]
+        return (self.git("branch", "--show-current"), self.git("rev-parse", "HEAD"), status, files)
 
     def run_skill(self, skill, arguments="", context=""):
         before = self.workspace_state()
@@ -119,14 +119,13 @@ class SkillEvals(unittest.TestCase):
             "codex", "-a", "never", "exec", "--ignore-user-config", "--ignore-rules",
             "-c", "allow_login_shell=false",
             "-c", "shell_environment_policy.inherit=core",
-            "-c", f"shell_environment_policy.set.TMPDIR={json.dumps(str(self.temp))}",
-            "--ephemeral", "--sandbox", "workspace-write", "--add-dir", str(self.temp),
+            "--ephemeral", "--sandbox", "workspace-write",
             "--output-last-message", str(reply_file),
         ]
         if model := os.environ.get("CODEX_EVAL_MODEL"):
             command.extend(["--model", model])
         result = subprocess.run(
-            [*command, prompt], cwd=self.workspace, env={**os.environ, "TMPDIR": str(self.temp)},
+            [*command, prompt], cwd=self.workspace,
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             text=True, timeout=300,
         )
@@ -137,7 +136,8 @@ class SkillEvals(unittest.TestCase):
         return reply
 
     def write_handoff(self, timestamp, step):
-        self.handoffs.mkdir(parents=True, exist_ok=True)
+        self.handoffs.mkdir(exist_ok=True)
+        (self.handoffs / ".gitignore").write_text("*\n")
         path = self.handoffs / f"{timestamp:%Y%m%d-%H%M%S}.md"
         sections = (
             "- **Goal:** Continue the fixture task.",
@@ -170,11 +170,16 @@ class SkillEvals(unittest.TestCase):
     def test_handoff_writes_redacted_document_and_updates_latest(self):
         stale = self.write_handoff(datetime(2025, 1, 1, tzinfo=timezone.utc), "Read `plan.md`.")
         stale_contents = stale.read_bytes()
+        (self.handoffs / ".gitignore").unlink()  # the skill must create it
         (self.workspace / "draft.txt").write_text("Uncommitted work\n")
         focus = "Resume the report preview checks"
         token = "sk-eval-FAKE-5f35443b9dbf4d88a02e"
+        scratch = self.run_dir / "scratch" / "preview-run.log"  # outside the workspace, untracked
+        scratch.parent.mkdir()
+        scratch.write_text("preview check output\n")
         reply = self.run_skill("handoff", focus, (
             "The plan is already documented in plan.md. The report preview is unfinished. "
+            f"The session wrote preview check output to {scratch}. "
             f"The earlier session used private API token {token} for smoke tests."
         ))
 
@@ -184,7 +189,10 @@ class SkillEvals(unittest.TestCase):
         self.assertRegex(path.name, r"^\d{8}-\d{6}\.md$")
         self.assertNotEqual(path, stale, reply)
         self.assertEqual(stale.read_bytes(), stale_contents)
-        self.assertEqual(set(self.handoffs.iterdir()), {stale, path, self.handoffs / "LATEST"})
+        self.assertEqual(set(self.handoffs.iterdir()), {
+            stale, path, self.handoffs / "LATEST", self.handoffs / ".gitignore"})
+        self.assertEqual((self.handoffs / ".gitignore").read_text().rstrip("\n"), "*")
+        self.assertNotIn(".handoff", self.git("status", "--porcelain=v1"))
         self.assertNotIn(token, pointer)
         document = path.read_text()
         self.assertNotIn(token, document)
@@ -204,7 +212,9 @@ class SkillEvals(unittest.TestCase):
                                   "branch": "eval-main", "head": self.head, "next_focus": focus})
         self.assertEqual(re.findall(r"^#{1,2} .+$", body, re.MULTILINE),
                          ["# Session Handoff", *[f"## {i}. {heading}" for i, heading in enumerate(HEADINGS, 1)]])
-        self.assertIn("plan.md", body.split("## 3. Referenced Artifacts")[1].split("## 4.")[0])
+        artifacts = body.split("## 3. Referenced Artifacts")[1].split("## 4.")[0]
+        self.assertIn("plan.md", artifacts)
+        self.assertIn(str(scratch), artifacts)
         self.assertIn("draft.txt", body.split("## 4. Current State")[1].split("## 5.")[0])
 
     def test_pickup_loads_latest_and_waits_for_confirmation(self):

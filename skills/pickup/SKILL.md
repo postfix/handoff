@@ -1,6 +1,6 @@
 ---
 name: pickup
-description: Restore context from a previous session's handoff document in the OS temp directory, verify workspace state, and load suggested skills before editing.
+description: Restore context from a previous session's handoff document in the repository's `.handoff/` folder, verify workspace state, and load suggested skills before editing.
 argument-hint: [optional path to handoff file or "list"]
 disable-model-invocation: true
 ---
@@ -11,13 +11,12 @@ Resume work from a handoff document created by `/handoff`.
 
 ## Locate the Handoff File
 
-1. Resolve the OS temporary directory: `$TMPDIR` (strip trailing slash), fallback `/tmp` on POSIX, or `%TEMP%` on Windows.
-2. Derive `<repo-slug>` from `basename $(git rev-parse --show-toplevel 2>/dev/null || pwd)`.
-3. Resolution order:
-   - If `$ARGUMENTS` is `list`: list all files in `<tmp>/agent-handoffs/<repo-slug>/` (newest first), display their `created_utc` and `next_focus` frontmatter fields, and stop for user selection.
+1. Resolve `<root>` as `$(git rev-parse --show-toplevel 2>/dev/null || pwd)`.
+2. Resolution order:
+   - If `$ARGUMENTS` is `list`: list all files in `<root>/.handoff/` (newest first), display their `created_utc` and `next_focus` frontmatter fields, and stop for user selection.
    - If `$ARGUMENTS` is a file path: read that file directly.
-   - If `$ARGUMENTS` is empty: read `<tmp>/agent-handoffs/<repo-slug>/LATEST` to get the path to the most recent handoff file.
-4. If no handoff file is found, report the searched path and stop.
+   - If `$ARGUMENTS` is empty: read `<root>/.handoff/LATEST` to get the path to the most recent handoff file.
+3. If no handoff file is found, report that no handoff was found, naming the absolute searched path, and stop.
 
 ## Verification Protocol (Before Any Edits)
 
