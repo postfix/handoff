@@ -4,6 +4,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SKILLS_SRC="${SCRIPT_DIR}/skills"
 SKILLS=("handoff" "pickup")
+SHARED_SKILLS="${HOME}/.agents/skills"
 
 MODE="symlink"
 ACTION="install"
@@ -18,7 +19,7 @@ Install or uninstall the handoff and pickup agent skills.
 Options:
   --claude      Target Claude Code (~/.claude/skills)
   --agy         Target Antigravity / AGy (~/.agents/skills)
-  --codex       Target Codex (~/.codex/skills)
+  --codex       Target Codex (~/.agents/skills)
   --omp         Target Oh My Pi (~/.omp/agent/skills)
   --all         Target all four harnesses (Claude, AGy, Codex, Oh My Pi)
   --copy        Copy SKILL.md files instead of creating symlinks
@@ -34,14 +35,12 @@ EOF
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --claude)    TARGETS+=("${HOME}/.claude/skills") ;;
-    --agy)       TARGETS+=("${HOME}/.agents/skills") ;;
-    --codex)     TARGETS+=("${HOME}/.codex/skills") ;;
+    --agy|--codex) TARGETS+=("$SHARED_SKILLS") ;;
     --omp)       TARGETS+=("${HOME}/.omp/agent/skills") ;;
     --all)
       TARGETS+=(
         "${HOME}/.claude/skills"
-        "${HOME}/.agents/skills"
-        "${HOME}/.codex/skills"
+        "$SHARED_SKILLS"
         "${HOME}/.omp/agent/skills"
       )
       ;;
@@ -60,12 +59,13 @@ done
 # Auto-detect targets if none were explicitly specified
 if [[ ${#TARGETS[@]} -eq 0 ]]; then
   [[ -d "${HOME}/.claude" ]] && TARGETS+=("${HOME}/.claude/skills")
-  [[ -d "${HOME}/.agents" ]] && TARGETS+=("${HOME}/.agents/skills")
-  [[ -d "${HOME}/.codex"  ]] && TARGETS+=("${HOME}/.codex/skills")
+  if [[ -d "${HOME}/.agents" || -d "${HOME}/.codex" ]]; then
+    TARGETS+=("$SHARED_SKILLS")
+  fi
   [[ -d "${HOME}/.omp/agent" ]] && TARGETS+=("${HOME}/.omp/agent/skills")
 
   if [[ ${#TARGETS[@]} -eq 0 ]]; then
-    TARGETS+=("${HOME}/.claude/skills" "${HOME}/.agents/skills")
+    TARGETS+=("${HOME}/.claude/skills" "$SHARED_SKILLS")
   fi
 fi
 
@@ -108,10 +108,14 @@ for target in "${UNIQUE_TARGETS[@]}"; do
 
     mkdir -p "$dest_dir"
 
-    if [[ "$MODE" == "symlink" ]]; then
+    if [[ "$MODE" == "symlink" && "$target" != "$SHARED_SKILLS" ]]; then
       ln -sf "$src" "$dest_file"
       echo "Linked:  ${dest_file} -> ${src}"
     else
+      # Codex skips file symlinks. Remove links from earlier installs before copying.
+      if [[ -L "$dest_file" ]]; then
+        rm -- "$dest_file"
+      fi
       cp -f "$src" "$dest_file"
       echo "Copied:  ${dest_file}"
     fi

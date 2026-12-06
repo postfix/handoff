@@ -5,9 +5,12 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
+from threading import Timer
 import unittest
+from urllib.parse import unquote
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -24,6 +27,53 @@ class InstallerCheck(unittest.TestCase):
         subprocess.run(["bash", "-n", installer], check=True)
         result = subprocess.check_output([installer, "--help"], text=True)
         self.assertIn("Usage: ./install.sh", result)
+
+    def test_codex_discovers_upgraded_install(self):
+        SCRATCH.mkdir(exist_ok=True)
+        home = Path(self.enterContext(tempfile.TemporaryDirectory(dir=SCRATCH)))
+        checkout = home / "checkout"
+        checkout.mkdir()
+        shutil.copy2(ROOT / "install.sh", checkout)
+        shutil.copytree(ROOT / "skills", checkout / "skills")
+        for name in ("handoff", "pickup"):
+            old_path = home / ".agents" / "skills" / name / "SKILL.md"
+            old_path.parent.mkdir(parents=True)
+            old_path.symlink_to(Path(os.environ["HOME"]) / "checkout" / "skills" / name / "SKILL.md")
+        subprocess.run([
+            "bwrap", "--ro-bind", "/", "/", "--bind", home, os.environ["HOME"],
+            "--chdir", str(Path(os.environ["HOME"]) / "checkout"), "--", "./install.sh", "--codex",
+        ], check=True, capture_output=True, text=True, timeout=30)
+
+        subprocess.run(["git", "init", "-q", str(home)], check=True)
+        requests = (
+            {"id": 1, "method": "initialize", "params": {
+                "clientInfo": {"name": "handoff-evals", "version": "1"}, "capabilities": None,
+            }},
+            {"method": "initialized"},
+            {"id": 2, "method": "skills/list", "params": {"cwds": [str(home)], "forceReload": True}},
+        )
+        with subprocess.Popen(["codex", "app-server"], cwd=home, stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, text=True) as server:
+            timeout = Timer(30, server.kill)
+            timeout.start()
+            try:
+                server.stdin.write("".join(json.dumps(request) + "\n" for request in requests))
+                server.stdin.flush()
+                for line in server.stdout:
+                    response = json.loads(line)
+                    if response.get("id") == 2:
+                        break
+                else:
+                    self.fail("Codex app-server closed before returning skills/list")
+            finally:
+                timeout.cancel()
+                server.terminate()
+        self.assertNotIn("error", response)
+        enabled = {(skill["name"], Path(skill["path"]))
+                   for entry in response["result"]["data"] for skill in entry["skills"] if skill["enabled"]}
+        for name in ("handoff", "pickup"):
+            path = home / ".agents" / "skills" / name / "SKILL.md"
+            self.assertIn((name, path), enabled)
 
 
 class SkillEvals(unittest.TestCase):
@@ -112,7 +162,7 @@ class SkillEvals(unittest.TestCase):
         before = {path: path.read_bytes() for path in self.handoffs.glob("*")}
         reply = self.run_skill("pickup", arguments)
         self.assertEqual({path: path.read_bytes() for path in self.handoffs.glob("*")}, before)
-        return reply
+        return unquote(reply)
 
     def assert_requests_confirmation(self, reply):
         self.assertRegex(reply.splitlines()[-1].lower(), r"confirm|approval|proceed|go ahead")

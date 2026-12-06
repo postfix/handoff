@@ -36,7 +36,7 @@ cd agent-handoff
 ./install.sh
 ```
 
-By default, `install.sh` symlinks both skills into every detected harness's skill directory (`~/.claude/skills`, `~/.agents/skills`, `~/.codex/skills`, and `~/.omp/agent/skills`). If it detects no harnesses, it creates `~/.claude/skills` and `~/.agents/skills`.
+By default, `install.sh` copies both skill files to `~/.agents/skills` for Codex and AGy, and symlinks them in `~/.claude/skills` and `~/.omp/agent/skills` when those harnesses are detected. If it detects no harnesses, it installs to `~/.claude/skills` and `~/.agents/skills`.
 
 ### Installer Options
 
@@ -44,13 +44,15 @@ By default, `install.sh` symlinks both skills into every detected harness's skil
 ./install.sh --all         # Install to all four harnesses
 ./install.sh --claude      # Install only to ~/.claude/skills
 ./install.sh --agy         # Install only to ~/.agents/skills
-./install.sh --codex       # Install only to ~/.codex/skills
+./install.sh --codex       # Install to ~/.agents/skills, shared with AGy
 ./install.sh --omp         # Install only to ~/.omp/agent/skills
 ./install.sh --copy        # Copy files instead of symlinking
 ./install.sh --uninstall   # Remove installed handoff and pickup skills
 ```
 
 ## Usage
+
+In Codex, use `$handoff` and `$pickup`, or select them with `/skills`.
 
 ### 1. Save a session
 
@@ -100,7 +102,7 @@ Run the eval suite from the candidate checkout before tagging or publishing a re
 python3 evals/check.py
 ```
 
-All five skill evals and the installer check must pass. A failing check or an unavailable model blocks the release. The suite requires Bash, Python 3.11+, Git, and an authenticated Codex CLI with `codex exec --ephemeral` and `--ignore-user-config` support. Set `CODEX_EVAL_MODEL` to use a specific model.
+All five skill evals and both installer checks must pass. A failing check or an unavailable model blocks the release. The suite requires Bash, Python 3.11+, Git, Linux with Bubblewrap (`bwrap`), and an authenticated Codex CLI with `codex exec --ephemeral` and `--ignore-user-config` support. The installer regression check uses Bubblewrap to isolate the home directory and verifies discovery through Codex's `skills/list` API. Set `CODEX_EVAL_MODEL` to use a specific model.
 
 The suite loads the checked-out skill instructions in fresh Codex sessions. It checks handoff format, redaction, `LATEST`, and workspace preservation, plus pickup with a clean workspace, drift, explicit selection, listing, and missing handoffs. The evals send synthetic fixtures to the model and clean up their run directories under `.scratch/`.
 
